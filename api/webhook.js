@@ -310,10 +310,29 @@ async function sportyRequest(path, options = {}) {
         ...(options.headers || {})
       }
     });
-    const body = await response.json().catch(() => null);
-    if (!response.ok) throw new Error("SportyBet returned HTTP " + response.status);
+    const responseText = await response.text();
+    let body = null;
+    try { body = responseText ? JSON.parse(responseText) : null; } catch { body = null; }
+    if (!response.ok) {
+      const detail = body?.message || body?.msg || body?.bizMsg || body?.error?.message || "";
+      const bizCode = body?.bizCode == null ? "" : String(body.bizCode);
+      // Log only the upstream status and short diagnostic fields, never request headers or secrets.
+      console.error("SportyBet rejected request:", {
+        status: response.status,
+        bizCode,
+        message: String(detail).slice(0, 180),
+        responseKeys: body && typeof body === "object" ? Object.keys(body).slice(0, 20) : []
+      });
+      throw new Error("SportyBet returned HTTP " + response.status +
+        (detail ? ": " + String(detail).slice(0, 140) : ""));
+    }
     if (!body || (body.bizCode != null && Number(body.bizCode) !== 10000)) {
-      throw new Error(body?.message || "SportyBet returned an invalid response");
+      const detail = body?.message || body?.msg || "SportyBet returned an invalid response";
+      console.error("SportyBet business response rejected:", {
+        bizCode: body?.bizCode == null ? "" : String(body.bizCode),
+        message: String(detail).slice(0, 180)
+      });
+      throw new Error(String(detail).slice(0, 140));
     }
     return body;
   } finally {
