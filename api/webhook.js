@@ -457,7 +457,7 @@ function chooseSportySelections(fixtures, target) {
 }
 
 function parseTargetOdds(text) {
-  const cleaned = String(text || "").trim().replace(",", ".");
+  const cleaned = String(text || "").replace(/\btoday\b/gi, "").trim().replace(",", ".");
   const match = cleaned.match(/(?:^|\s)(\d+(?:\.\d+)?)(?:\s*(?:odds|odd|x))?\s*$/i) ||
     cleaned.match(/(?:odds|odd)\s*(\d+(?:\.\d+)?)/i);
   if (!match) return null;
