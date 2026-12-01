@@ -211,7 +211,7 @@ async function handleUpdate(update) {
 
   if (command === "/start" || rawText === "🏠 Main Menu") {
     await sendMessage(chatId,
-      "⚽ Welcome to Ziranek Flace Predict.\n\nI help you explore football fixtures, understand betting markets and request careful match breakdowns. No guaranteed wins and no fake booking codes.\n\nChoose a command below.",
+      "⚽ Welcome to Ziranek Flace Predict.\n\nI help you explore football fixtures, understand betting markets and request careful match breakdowns. No guaranteed wins and no fake booking codes.\n\nType your target combined odds, for example 10 odds, and I will scan SportyBet and prepare a booking code.\n\nChoose a command below.",
       {
         reply_markup: {
           keyboard: [
@@ -227,6 +227,12 @@ async function handleUpdate(update) {
   }
 
   if (command === "/help" || rawText === "ℹ️ Help") return sendMessage(chatId, HELP_TEXT);
+  if (command === "/odds" || /\b\d+(?:[.,]\d+)?\s*(?:odds|odd)\b/i.test(rawText) ||
+      /\b(?:odds|odd)\s*\d+(?:[.,]\d+)?\b/i.test(rawText)) {
+    const target = parseTargetOdds(command === "/odds" ? argument : rawText);
+    if (!target) return sendMessage(chatId, "Send your target combined odds like this:\n10 odds\n/odds 10\n\nChoose a target from 1.20 to 1000.");
+    return buildAutomaticTicket(chatId, target);
+  }
   if (command === "/markets" || rawText === "🎯 Betting Markets") return sendMessage(chatId, MARKET_GUIDE);
   if (command === "/today" || rawText === "📅 Today's Fixtures") {
     await sendMessage(chatId, "Checking today's available fixtures…");
@@ -249,6 +255,225 @@ async function handleUpdate(update) {
     return analyzeMatch(chatId, rawText);
   }
   return sendMessage(chatId, "I didn't recognise that request. Send /help to see the available commands.");
+}
+
+
+const SPORTY_MARKET_IDS = ["1", "10", "11", "18", "29"];
+const SPORTY_BASE = "https://www.sportybet.com";
+
+function flattenSportyFixtures(payload) {
+  const out = [];
+  for (const tournament of payload?.data?.tournaments || []) {
+    for (const event of tournament.events || []) {
+      out.push({
+        eventId: String(event.eventId || ""),
+        home: String(event.homeTeamName || ""),
+        away: String(event.awayTeamName || ""),
+        league: String(tournament.name || tournament.categoryName || "Football"),
+        start: Number(event.estimateStartTime || 0),
+        status: String(event.matchStatus || "Not start"),
+        markets: (event.markets || []).map((market) => ({
+          id: String(market.id || ""),
+          name: String(market.desc || market.name || market.id || "Market"),
+          specifier: market.specifier == null ? null : String(market.specifier),
+          status: Number(market.status ?? 0),
+          outcomes: (market.outcomes || []).map((outcome) => ({
+            id: String(outcome.id || ""),
+            name: String(outcome.desc || ""),
+            odds: Number(outcome.odds),
+            active: Number(outcome.isActive ?? 1) === 1
+          }))
+        }))
+      });
+    }
+  }
+  return out;
+}
+
+async function sportyRequest(path, options = {}) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 6500);
+  try {
+    const response = await fetch(SPORTY_BASE + "/api/ng" + path, {
+      ...options,
+      signal: controller.signal,
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+        "Current-Country": "NG",
+        Origin: SPORTY_BASE,
+        Referer: SPORTY_BASE + "/",
+        "User-Agent": "Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36",
+        ...(options.headers || {})
+      }
+    });
+    const body = await response.json().catch(() => null);
+    if (!response.ok) throw new Error("SportyBet returned HTTP " + response.status);
+    if (!body || (body.bizCode && Number(body.bizCode) !== 10000)) {
+      throw new Error(body?.message || "SportyBet returned an invalid response");
+    }
+    return body;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+function chooseSportySelections(fixtures, target) {
+  const now = Date.now();
+  const candidates = [];
+  for (const fixture of fixtures) {
+    if (!fixture.eventId || !fixture.home || !fixture.away ||
+        fixture.start <= now + 2 * 60 * 1000 || fixture.status !== "Not start") continue;
+    const eventCandidates = [];
+    for (const market of fixture.markets) {
+      if (!SPORTY_MARKET_IDS.includes(market.id)) continue;
+      for (const outcome of market.outcomes) {
+        if (!outcome.active || !outcome.id || !Number.isFinite(outcome.odds) ||
+            outcome.odds < 1.15 || outcome.odds > 2.30) continue;
+        const name = outcome.name.toLowerCase();
+        if (!name) continue;
+        let preference = 0;
+        if (market.id === "10") preference = 0;
+        else if (market.id === "11") preference = 1;
+        else if (market.id === "18") preference = 2;
+        else if (market.id === "29") preference = 3;
+        else if (market.id === "1") preference = 4;
+        eventCandidates.push({
+          eventId: fixture.eventId,
+          marketId: market.id,
+          specifier: market.specifier,
+          outcomeId: outcome.id,
+          odds: outcome.odds,
+          event: fixture.home + " vs " + fixture.away,
+          league: fixture.league,
+          start: fixture.start,
+          market: market.name,
+          outcome: outcome.name,
+          preference
+        });
+      }
+    }
+    eventCandidates.sort((a, b) => a.preference - b.preference || a.odds - b.odds);
+    if (eventCandidates.length) candidates.push(eventCandidates[0]);
+  }
+
+  if (!candidates.length) return null;
+  const logTarget = Math.log(target);
+  let best = null;
+  const maxLegs = Math.min(20, candidates.length);
+  for (let count = 1; count <= maxLegs; count++) {
+    const chosen = [];
+    const remaining = [...candidates];
+    let logProduct = 0;
+    while (chosen.length < count && remaining.length) {
+      const slotsLeft = count - chosen.length;
+      const desired = (logTarget - logProduct) / slotsLeft;
+      remaining.sort((a, b) => {
+        const scoreA = Math.abs(Math.log(a.odds) - desired) + a.preference * 0.018;
+        const scoreB = Math.abs(Math.log(b.odds) - desired) + b.preference * 0.018;
+        return scoreA - scoreB;
+      });
+      const next = remaining.shift();
+      chosen.push(next);
+      logProduct += Math.log(next.odds);
+    }
+    if (chosen.length !== count) continue;
+    const combined = Math.round(Math.exp(logProduct) * 100) / 100;
+    const error = Math.abs(Math.log(combined / target));
+    const score = error + count * 0.001;
+    if (!best || score < best.score) best = { chosen: [...chosen], combined, score, error };
+  }
+  return best;
+}
+
+function parseTargetOdds(text) {
+  const cleaned = String(text || "").trim().replace(",", ".");
+  const match = cleaned.match(/(?:^|\s)(\d+(?:\.\d+)?)(?:\s*(?:odds|odd|x))?\s*$/i) ||
+    cleaned.match(/(?:odds|odd)\s*(\d+(?:\.\d+)?)/i);
+  if (!match) return null;
+  const target = Number(match[1]);
+  return Number.isFinite(target) && target >= 1.2 && target <= 1000 ? target : null;
+}
+
+async function buildAutomaticTicket(chatId, target) {
+  await sendMessage(chatId, "🔎 Scanning SportyBet Nigeria fixtures and live markets for a target of " + target.toFixed(2) + " combined odds…");
+  try {
+    const params = new URLSearchParams({
+      sportId: "sr:sport:1",
+      marketId: SPORTY_MARKET_IDS.join(","),
+      pageSize: "100",
+      pageNum: "1",
+      todayGames: "false",
+      timeline: "168",
+      _t: String(Date.now())
+    });
+    const raw = await sportyRequest("/factsCenter/pcUpcomingEvents?" + params.toString());
+    const fixtures = flattenSportyFixtures(raw);
+    const best = chooseSportySelections(fixtures, target);
+    if (!best?.chosen?.length) {
+      return sendMessage(chatId, "I couldn't find enough eligible upcoming SportyBet markets right now. No booking code was created. Try again later.");
+    }
+
+    for (const selection of best.chosen) {
+      const event = fixtures.find((item) => item.eventId === selection.eventId);
+      const market = event?.markets.find((item) =>
+        item.id === selection.marketId && item.specifier === selection.specifier);
+      const outcome = market?.outcomes.find((item) => item.id === selection.outcomeId);
+      if (!event || event.start <= Date.now() || event.status !== "Not start" ||
+          !outcome?.active || !Number.isFinite(outcome.odds)) {
+        return sendMessage(chatId, "One of the selected markets changed during validation. No booking code was created. Please try again.");
+      }
+    }
+
+    const booked = await sportyRequest("/orders/share", {
+      method: "POST",
+      body: JSON.stringify({
+        selections: best.chosen.map((selection) => ({
+          eventId: selection.eventId,
+          marketId: selection.marketId,
+          specifier: selection.specifier,
+          outcomeId: selection.outcomeId
+        }))
+      })
+    });
+    const data = booked?.data || {};
+    const code = String(data.shareCode || "").trim();
+    if (!code) {
+      return sendMessage(chatId, "SportyBet did not return a booking code. The ticket was not confirmed. Please try again later.");
+    }
+
+    const legs = Array.isArray(data.outcomes) ? data.outcomes : [];
+    const liveOdds = legs.map((leg) => Number(leg.markets?.[0]?.outcomes?.[0]?.odds))
+      .filter((value) => Number.isFinite(value) && value > 0);
+    const actualCombined = liveOdds.length === legs.length && legs.length
+      ? Math.round(liveOdds.reduce((product, value) => product * value, 1) * 100) / 100
+      : null;
+    const lines = best.chosen.map((selection, index) =>
+      (index + 1) + ". " + selection.event + "\n   " + selection.market + ": " + selection.outcome + " @ " + selection.odds.toFixed(2)
+    ).join("\n\n");
+    const shareUrl = data.shareURL || ("https://www.sportybet.com/ng/share/" + encodeURIComponent(code));
+    const expiry = Number(data.deadline) > 0
+      ? "\nCode expiry: " + new Date(Number(data.deadline)).toLocaleString("en-GB", { timeZone: "Africa/Lagos" }) + " WAT"
+      : "";
+    const mismatch = legs.length && legs.length !== best.chosen.length
+      ? "\n⚠️ SportyBet returned " + legs.length + " of " + best.chosen.length + " requested selections. Check the code before using it."
+      : "";
+    const oddsLine = actualCombined
+      ? "Combined odds returned by SportyBet: " + actualCombined.toFixed(2)
+      : "Estimated combined odds from fetched prices: " + best.combined.toFixed(2) + " (verify in SportyBet)";
+    return sendMessage(chatId,
+      "🎟️ SPORTYBET BETSLIP PREPARED\n\nTarget odds: " + target.toFixed(2) + "\n" + oddsLine +
+      "\nSelections: " + (legs.length || best.chosen.length) + "\n\n" + lines +
+      "\n\nBooking code: " + code + "\n\nOpen ticket: " + shareUrl + expiry + mismatch +
+      "\n\n⚠️ This is a prepared betslip only. No bet has been placed. Odds can change; review every leg and the final total in SportyBet before deciding whether to stake."
+    );
+  } catch (error) {
+    console.error("Automatic SportyBet ticket error:", error);
+    const message = error?.name === "AbortError"
+      ? "SportyBet took too long to respond. No booking code was confirmed. Try again shortly."
+      : "I couldn't complete the SportyBet ticket request: " + String(error?.message || "upstream error").slice(0, 180) + ". No code was confirmed.";
+    return sendMessage(chatId, message);
+  }
 }
 
 export default async function handler(req, res) {
