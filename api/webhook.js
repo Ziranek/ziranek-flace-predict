@@ -131,7 +131,8 @@ Your football research and mixed-market betslip assistant.
 
 Commands:
 10 odds — build a mixed-market SportyBet ticket targeting 10.00 combined odds
-/odds 10 — same command
+10 odds today — use only today’s fixtures
+/odds 10 today — same today-only option
 /today — today's available fixtures
 /markets — browse common betting markets
 /analyze Team A vs Team B — request an AI match breakdown
@@ -213,7 +214,7 @@ async function handleUpdate(update) {
 
   if (command === "/start" || rawText === "🏠 Main Menu") {
     await sendMessage(chatId,
-      "⚽ Welcome to Ziranek Flace Predict.\n\nI help you explore football fixtures, understand betting markets and request careful match breakdowns. No guaranteed wins and no fake booking codes.\n\nType your target combined odds, for example 10 odds, and I will scan SportyBet and prepare a booking code.\n\nChoose a command below.",
+      "⚽ Welcome to Ziranek Flace Predict.\n\nI help you explore football fixtures, understand betting markets and request careful match breakdowns. No guaranteed wins and no fake booking codes.\n\nType your target odds, for example 10 odds. Add “today” to use only today’s games: 10 odds today.\n\nChoose a command below.",
       {
         reply_markup: {
           keyboard: [
@@ -233,7 +234,8 @@ async function handleUpdate(update) {
       /\b(?:odds|odd)\s*\d+(?:[.,]\d+)?\b/i.test(rawText)) {
     const target = parseTargetOdds(command === "/odds" ? argument : rawText);
     if (!target) return sendMessage(chatId, "Send your target combined odds like this:\n10 odds\n/odds 10\n\nChoose a target from 1.20 to 1000.");
-    return buildAutomaticTicket(chatId, target);
+    const todayOnly = /\btoday\b/i.test(command === "/odds" ? argument : rawText);
+    return buildAutomaticTicket(chatId, target, { todayOnly });
   }
   if (command === "/markets" || rawText === "🎯 Betting Markets") return sendMessage(chatId, MARKET_GUIDE);
   if (command === "/today" || rawText === "📅 Today's Fixtures") {
@@ -463,20 +465,29 @@ function parseTargetOdds(text) {
   return Number.isFinite(target) && target >= 1.2 && target <= 1000 ? target : null;
 }
 
-async function buildAutomaticTicket(chatId, target) {
-  await sendMessage(chatId, "🔎 Scanning SportyBet Nigeria fixtures and live markets for a target of " + target.toFixed(2) + " combined odds…");
+async function buildAutomaticTicket(chatId, target, options = {}) {
+  const todayOnly = options.todayOnly === true;
+  await sendMessage(chatId, "🔎 Scanning SportyBet Nigeria " + (todayOnly ? "today’s fixtures only" : "upcoming fixtures") + " for a target of " + target.toFixed(2) + " combined odds…");
   try {
     const params = new URLSearchParams({
       sportId: "sr:sport:1",
       marketId: SPORTY_MARKET_IDS.join(","),
       pageSize: "100",
       pageNum: "1",
-      todayGames: "false",
-      timeline: "168",
+      todayGames: todayOnly ? "true" : "false",
+      timeline: todayOnly ? "24" : "168",
       _t: String(Date.now())
     });
     const raw = await sportyRequest("/factsCenter/pcUpcomingEvents?" + params.toString());
-    const fixtures = flattenSportyFixtures(raw);
+    let fixtures = flattenSportyFixtures(raw);
+    if (todayOnly) {
+      const today = lagosDate();
+      fixtures = fixtures.filter((fixture) => {
+        if (!fixture.start) return false;
+        const fixtureDate = new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Lagos", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(fixture.start));
+        return fixtureDate === today;
+      });
+    }
     const best = chooseSportySelections(fixtures, target);
     if (!best?.chosen?.length) {
       return sendMessage(chatId, "I couldn't find enough eligible upcoming SportyBet markets right now. No booking code was created. Try again later.");
