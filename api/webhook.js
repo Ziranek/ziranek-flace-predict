@@ -260,7 +260,8 @@ async function handleUpdate(update) {
 }
 
 
-const SPORTY_MARKET_IDS = ["1", "10", "11", "18", "29"];
+// Broad set of SportyBet Nigeria football market IDs. Actual availability varies by fixture.
+const SPORTY_MARKET_IDS = ["1", "10", "11", "18", "19", "20", "25", "26", "29", "36", "50", "51", "60", "68", "69", "70", "14", "548", "60100", "162", "166", "900300", "900301"];
 const SPORTY_BASE = "https://www.sportybet.com";
 
 function flattenSportyFixtures(payload) {
@@ -334,12 +335,11 @@ function chooseSportySelections(fixtures, target) {
             outcome.odds < 1.15 || outcome.odds > 2.30) continue;
         const name = outcome.name.toLowerCase();
         if (!name) continue;
-        let preference = 0;
-        if (market.id === "10") preference = 0;
-        else if (market.id === "11") preference = 1;
-        else if (market.id === "18") preference = 2;
-        else if (market.id === "29") preference = 3;
-        else if (market.id === "1") preference = 4;
+        // Prefer common, easy-to-understand markets slightly; do not favour Double Chance.
+        let preference = 5;
+        if (market.id === "18" || market.id === "29") preference = 0;
+        else if (market.id === "166" || market.id === "162" || market.id === "900300" || market.id === "900301") preference = 1;
+        else if (market.id === "1" || market.id === "11" || market.id === "10") preference = 2;
         eventCandidates.push({
           eventId: fixture.eventId,
           marketId: market.id,
@@ -355,8 +355,9 @@ function chooseSportySelections(fixtures, target) {
         });
       }
     }
-    eventCandidates.sort((a, b) => a.preference - b.preference || a.odds - b.odds);
-    if (eventCandidates.length) candidates.push(eventCandidates[0]);
+    // Keep every valid market quote. The ticket builder will choose at most one
+    // selection per fixture, so it can use corners, goals, GG/NG, handicaps, etc.
+    candidates.push(...eventCandidates);
   }
 
   if (!candidates.length) return null;
@@ -371,13 +372,17 @@ function chooseSportySelections(fixtures, target) {
       const slotsLeft = count - chosen.length;
       const desired = (logTarget - logProduct) / slotsLeft;
       remaining.sort((a, b) => {
-        const scoreA = Math.abs(Math.log(a.odds) - desired) + a.preference * 0.018;
-        const scoreB = Math.abs(Math.log(b.odds) - desired) + b.preference * 0.018;
+        const scoreA = Math.abs(Math.log(a.odds) - desired) + a.preference * 0.006;
+        const scoreB = Math.abs(Math.log(b.odds) - desired) + b.preference * 0.006;
         return scoreA - scoreB;
       });
       const next = remaining.shift();
       chosen.push(next);
       logProduct += Math.log(next.odds);
+      // Never add two selections from the same fixture to an ordinary accumulator.
+      for (let i = remaining.length - 1; i >= 0; i--) {
+        if (remaining[i].eventId === next.eventId) remaining.splice(i, 1);
+      }
     }
     if (chosen.length !== count) continue;
     const combined = Math.round(Math.exp(logProduct) * 100) / 100;
@@ -402,7 +407,6 @@ async function buildAutomaticTicket(chatId, target) {
   try {
     const params = new URLSearchParams({
       sportId: "sr:sport:1",
-      marketId: SPORTY_MARKET_IDS.join(","),
       pageSize: "100",
       pageNum: "1",
       todayGames: "false",
@@ -445,9 +449,21 @@ async function buildAutomaticTicket(chatId, target) {
     }
 
     const legs = Array.isArray(data.outcomes) ? data.outcomes : [];
-    const liveOdds = legs.map((leg) => Number(leg.markets?.[0]?.outcomes?.[0]?.odds))
-      .filter((value) => Number.isFinite(value) && value > 0);
-    const actualCombined = liveOdds.length === legs.length && legs.length
+    const readLegOdds = (leg) => {
+      const candidates = [
+        leg?.odds,
+        leg?.markets?.[0]?.outcomes?.[0]?.odds,
+        leg?.market?.outcomes?.[0]?.odds,
+        leg?.outcomes?.[0]?.odds
+      ];
+      for (const candidate of candidates) {
+        const value = Number(candidate);
+        if (Number.isFinite(value) && value > 1) return value;
+      }
+      return null;
+    };
+    const liveOdds = legs.map(readLegOdds);
+    const actualCombined = legs.length === best.chosen.length && liveOdds.every((value) => value !== null)
       ? Math.round(liveOdds.reduce((product, value) => product * value, 1) * 100) / 100
       : null;
     const lines = best.chosen.map((selection, index) =>
@@ -461,8 +477,8 @@ async function buildAutomaticTicket(chatId, target) {
       ? "\n⚠️ SportyBet returned " + legs.length + " of " + best.chosen.length + " requested selections. Check the code before using it."
       : "";
     const oddsLine = actualCombined
-      ? "Combined odds returned by SportyBet: " + actualCombined.toFixed(2)
-      : "Estimated combined odds from fetched prices: " + best.combined.toFixed(2) + " (verify in SportyBet)";
+      ? "Combined odds from SportyBet returned leg prices: " + actualCombined.toFixed(2)
+      : "⚠️ Final combined odds could not be verified from SportyBet response. Open the booking code in SportyBet and check the displayed total before using it.";
     return sendMessage(chatId,
       "🎟️ SPORTYBET BETSLIP PREPARED\n\nTarget odds: " + target.toFixed(2) + "\n" + oddsLine +
       "\nSelections: " + (legs.length || best.chosen.length) + "\n\n" + lines +
