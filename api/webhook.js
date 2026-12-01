@@ -133,6 +133,8 @@ Commands:
 10 odds — build a mixed-market SportyBet ticket targeting 10.00 combined odds
 10 odds today — use only today’s fixtures
 /odds 10 today — same today-only option
+/safebet — build a form-screened multi-match accumulator (default target 3.00)
+/safebet 5 today — target about 5.00 using only today’s games
 /today — today's available fixtures
 /markets — browse common betting markets
 /analyze Team A vs Team B — request an AI match breakdown
@@ -291,7 +293,7 @@ async function buildSafeBetTicket(chatId, target, options = {}) {
     }
     const shortlist = fixtures.filter((f) => f.markets.some((m) => m.status === 0 &&
       m.outcomes.some((o) => o.active && Number.isFinite(o.odds) && o.odds >= 1.18 && o.odds <= 1.85)))
-      .sort((a, b) => a.start - b.start).slice(0, 5);
+      .sort((a, b) => a.start - b.start).slice(0, 4);
     if (shortlist.length < 2) return sendMessage(chatId, "I couldn't find at least two suitable upcoming matches. No SafeBet accumulator was created.");
     const directoryData = await footballDataRequest("/teams?limit=500");
     const directory = directoryData.teams || [];
