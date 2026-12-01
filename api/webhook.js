@@ -314,7 +314,7 @@ async function sportyRequest(path, options = {}) {
     let body = null;
     try { body = responseText ? JSON.parse(responseText) : null; } catch { body = null; }
     if (!response.ok) {
-      const detail = body?.message || body?.msg || body?.bizMsg || body?.error?.message || "";
+      const detail = body?.innerMsg || body?.message || body?.msg || body?.bizMsg || body?.error?.message || "";
       const bizCode = body?.bizCode == null ? "" : String(body.bizCode);
       // Log only the upstream status and short diagnostic fields, never request headers or secrets.
       console.error("SportyBet rejected request:", {
@@ -481,7 +481,9 @@ async function buildAutomaticTicket(chatId, target) {
         selections: best.chosen.map((selection) => ({
           eventId: selection.eventId,
           marketId: selection.marketId,
-          specifier: selection.specifier,
+          // SportyBet expects an empty string when a market has no specifier;
+          // sending JSON null can make the entire share request invalid.
+          specifier: selection.specifier || "",
           outcomeId: selection.outcomeId
         }))
       })
