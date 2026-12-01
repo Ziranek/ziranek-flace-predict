@@ -476,18 +476,28 @@ async function buildAutomaticTicket(chatId, target) {
       }
     }
 
+    const bookingSelections = best.chosen.map((selection) => ({
+      eventId: selection.eventId,
+      marketId: selection.marketId,
+      // SportyBet expects an empty string when a market has no specifier.
+      specifier: selection.specifier || "",
+      outcomeId: selection.outcomeId
+    }));
+    // Safe diagnostics: selection identifiers and labels only; no credentials or user data.
+    console.info("SportyBet share request selections:", bookingSelections.map((item, index) => ({
+      index,
+      eventId: item.eventId,
+      marketId: item.marketId,
+      specifier: item.specifier,
+      outcomeId: item.outcomeId,
+      market: best.chosen[index].market,
+      outcome: best.chosen[index].outcome,
+      odds: best.chosen[index].odds,
+      family: best.chosen[index].family
+    })));
     const booked = await sportyRequest("/orders/share", {
       method: "POST",
-      body: JSON.stringify({
-        selections: best.chosen.map((selection) => ({
-          eventId: selection.eventId,
-          marketId: selection.marketId,
-          // SportyBet expects an empty string when a market has no specifier;
-          // sending JSON null can make the entire share request invalid.
-          specifier: selection.specifier || "",
-          outcomeId: selection.outcomeId
-        }))
-      })
+      body: JSON.stringify({ selections: bookingSelections })
     });
     const data = booked?.data || {};
     const code = String(data.shareCode || "").trim();
