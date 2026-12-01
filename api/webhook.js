@@ -138,7 +138,7 @@ Commands:
 
 For a better analysis, send /analyze followed by the match and any recent form, injuries or odds you have. Missing information will be identified instead of invented.
 
-I do not place bets, guarantee wins, or create fake SportyBet booking codes. Bet responsibly and only stake what you can afford to lose.`;
+I only prepare shareable betslips; I never place bets or guarantee wins. Booking codes depend on SportyBet availability. Bet responsibly and only stake what you can afford to lose.`;
 
 async function analyzeMatch(chatId, input) {
   if (!input || input.length < 5) {
@@ -227,7 +227,7 @@ async function handleUpdate(update) {
   }
 
   if (command === "/help" || rawText === "ℹ️ Help") return sendMessage(chatId, HELP_TEXT);
-  if (command === "/odds" || /\b\d+(?:[.,]\d+)?\s*(?:odds|odd)\b/i.test(rawText) ||
+  if (command === "/odds" || /^\d+(?:[.,]\d+)?$/.test(rawText) || /\b\d+(?:[.,]\d+)?\s*(?:odds|odd)\b/i.test(rawText) ||
       /\b(?:odds|odd)\s*\d+(?:[.,]\d+)?\b/i.test(rawText)) {
     const target = parseTargetOdds(command === "/odds" ? argument : rawText);
     if (!target) return sendMessage(chatId, "Send your target combined odds like this:\n10 odds\n/odds 10\n\nChoose a target from 1.20 to 1000.");
@@ -292,7 +292,7 @@ function flattenSportyFixtures(payload) {
 
 async function sportyRequest(path, options = {}) {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 6500);
+  const timeout = setTimeout(() => controller.abort(), 4000);
   try {
     const response = await fetch(SPORTY_BASE + "/api/ng" + path, {
       ...options,
@@ -309,7 +309,7 @@ async function sportyRequest(path, options = {}) {
     });
     const body = await response.json().catch(() => null);
     if (!response.ok) throw new Error("SportyBet returned HTTP " + response.status);
-    if (!body || (body.bizCode && Number(body.bizCode) !== 10000)) {
+    if (!body || (body.bizCode != null && Number(body.bizCode) !== 10000)) {
       throw new Error(body?.message || "SportyBet returned an invalid response");
     }
     return body;
@@ -451,7 +451,7 @@ async function buildAutomaticTicket(chatId, target) {
     const lines = best.chosen.map((selection, index) =>
       (index + 1) + ". " + selection.event + "\n   " + selection.market + ": " + selection.outcome + " @ " + selection.odds.toFixed(2)
     ).join("\n\n");
-    const shareUrl = data.shareURL || ("https://www.sportybet.com/ng/share/" + encodeURIComponent(code));
+    const shareUrl = String(data.shareURL || "").trim();
     const expiry = Number(data.deadline) > 0
       ? "\nCode expiry: " + new Date(Number(data.deadline)).toLocaleString("en-GB", { timeZone: "Africa/Lagos" }) + " WAT"
       : "";
@@ -464,7 +464,7 @@ async function buildAutomaticTicket(chatId, target) {
     return sendMessage(chatId,
       "🎟️ SPORTYBET BETSLIP PREPARED\n\nTarget odds: " + target.toFixed(2) + "\n" + oddsLine +
       "\nSelections: " + (legs.length || best.chosen.length) + "\n\n" + lines +
-      "\n\nBooking code: " + code + "\n\nOpen ticket: " + shareUrl + expiry + mismatch +
+      "\n\nBooking code: " + code + (shareUrl ? "\n\nOpen ticket: " + shareUrl : "") + expiry + mismatch +
       "\n\n⚠️ This is a prepared betslip only. No bet has been placed. Odds can change; review every leg and the final total in SportyBet before deciding whether to stake."
     );
   } catch (error) {
