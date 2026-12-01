@@ -1,36 +1,45 @@
 const TELEGRAM_API = () => `https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN}`;
 
+async function readJson(req) {
+  const chunks = [];
+  for await (const chunk of req) chunks.push(chunk);
+  const raw = Buffer.concat(chunks).toString("utf8");
+  return raw ? JSON.parse(raw) : {};
+}
+
+function reply(res, status, body, type = "application/json; charset=utf-8") {
+  res.writeHead(status, { "content-type": type });
+  res.end(typeof body === "string" ? body : JSON.stringify(body));
+}
+
 async function sendMessage(chatId, text, extra = {}) {
-  const res = await fetch(`${TELEGRAM_API()}/sendMessage`, {
+  const response = await fetch(`${TELEGRAM_API()}/sendMessage`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ chat_id: chatId, text, ...extra })
   });
-  if (!res.ok) console.error("Telegram sendMessage failed:", await res.text());
+  if (!response.ok) console.error("Telegram sendMessage failed:", await response.text());
 }
 
 async function getTodayMatches() {
   if (!process.env.FOOTBALL_DATA_TOKEN) {
     return { error: "Football data is not configured yet. The admin must add FOOTBALL_DATA_TOKEN in Vercel." };
   }
-  const now = new Date();
-  const date = now.toISOString().slice(0, 10);
+  const date = new Date().toISOString().slice(0, 10);
   const url = `https://api.football-data.org/v4/matches?dateFrom=${date}&dateTo=${date}`;
-  const res = await fetch(url, {
-    headers: { "X-Auth-Token": process.env.FOOTBALL_DATA_TOKEN }
-  });
-  if (!res.ok) throw new Error(`Football data provider returned ${res.status}`);
-  const data = await res.json();
+  const response = await fetch(url, { headers: { "X-Auth-Token": process.env.FOOTBALL_DATA_TOKEN } });
+  if (!response.ok) throw new Error(`Football data provider returned ${response.status}`);
+  const data = await response.json();
   return { matches: data.matches || [] };
 }
 
 function formatMatches(matches) {
   if (!matches.length) return "No fixtures were returned for today. Try again later.";
   return matches.slice(0, 15).map((m, i) => {
-    const date = m.utcDate
+    const time = m.utcDate
       ? new Date(m.utcDate).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "Africa/Lagos" })
       : "TBC";
-    return `${i + 1}. ${m.homeTeam?.name || "Home"} vs ${m.awayTeam?.name || "Away"}\n   ${m.competition?.name || "Competition"} • ${date} WAT`;
+    return `${i + 1}. ${m.homeTeam?.name || "Home"} vs ${m.awayTeam?.name || "Away"}\n   ${m.competition?.name || "Competition"} • ${time} WAT`;
   }).join("\n\n");
 }
 
@@ -38,8 +47,7 @@ async function handleUpdate(update) {
   const msg = update.message;
   if (!msg?.text) return;
   const chatId = msg.chat.id;
-  const text = msg.text.trim();
-  const command = text.split(/\s+/)[0].split("@")[0].toLowerCase();
+  const command = msg.text.trim().split(/\\s+/)[0].split("@")[0].toLowerCase();
 
   if (command === "/start") {
     await sendMessage(chatId,
@@ -50,7 +58,6 @@ async function handleUpdate(update) {
     );
     return;
   }
-
   if (command === "/help") {
     await sendMessage(chatId,
       "Use /today to view fixtures.\n\n" +
@@ -58,34 +65,33 @@ async function handleUpdate(update) {
     );
     return;
   }
-
   if (command === "/today") {
     await sendMessage(chatId, "Checking today's fixtures…");
     try {
       const result = await getTodayMatches();
       if (result.error) return sendMessage(chatId, result.error);
       await sendMessage(chatId, "📅 TODAY'S FIXTURES (WAT)\n\n" + formatMatches(result.matches));
-    } catch (err) {
-      console.error(err);
+    } catch (error) {
+      console.error(error);
       await sendMessage(chatId, "I couldn't retrieve fixtures right now. Please try again shortly.");
     }
     return;
   }
-
   await sendMessage(chatId, "I didn't recognise that command. Send /help to see what I can do.");
 }
 
 export default async function handler(req, res) {
-  if (req.method !== "POST") return res.status(200).send("Ziranek Flace Predict webhook is running.");
+  if (req.method !== "POST") return reply(res, 200, "Ziranek Flace Predict webhook is running.", "text/plain; charset=utf-8");
   const secret = process.env.TELEGRAM_WEBHOOK_SECRET;
   if (secret && req.headers["x-telegram-bot-api-secret-token"] !== secret) {
-    return res.status(401).send("Unauthorized");
+    return reply(res, 401, "Unauthorized", "text/plain; charset=utf-8");
   }
   try {
-    await handleUpdate(req.body || {});
-    return res.status(200).json({ ok: true });
-  } catch (err) {
-    console.error(err);
-    return res.status(200).json({ ok: true });
+    const update = await readJson(req);
+    await handleUpdate(update);
+    return reply(res, 200, { ok: true });
+  } catch (error) {
+    console.error(error);
+    return reply(res, 200, { ok: true });
   }
 }
