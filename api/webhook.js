@@ -331,10 +331,13 @@ async function sportyRequest(path, options = {}) {
         }
       } catch {}
       console.error("SportyBet rejected request:", {
+        path,
+        method: options.method || "GET",
         status: response.status,
         bizCode,
         message: String(detail).slice(0, 180),
         responseKeys: body && typeof body === "object" ? Object.keys(body).slice(0, 20) : [],
+        requestBodyLength: typeof options.body === "string" ? options.body.length : 0,
         requestSelections: safeRequestSelections
       });
       throw new Error("SportyBet returned HTTP " + response.status +
