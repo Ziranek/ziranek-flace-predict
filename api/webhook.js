@@ -484,7 +484,7 @@ async function buildAutomaticTicket(chatId, target) {
       outcomeId: selection.outcomeId
     }));
     // Safe diagnostics: selection identifiers and labels only; no credentials or user data.
-    console.info("SportyBet share request selections:", bookingSelections.map((item, index) => ({
+    console.error("SportyBet share request selections:", bookingSelections.map((item, index) => ({
       index,
       eventId: item.eventId,
       marketId: item.marketId,
