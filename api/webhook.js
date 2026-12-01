@@ -305,8 +305,9 @@ async function sportyRequest(path, options = {}) {
         "Content-Type": "application/json",
         "Current-Country": "NG",
         Origin: SPORTY_BASE,
-        Referer: SPORTY_BASE + "/",
-        "User-Agent": "Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36",
+        Referer: SPORTY_BASE + "/ng/",
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+        "Accept-Language": "en-US,en;q=0.9",
         ...(options.headers || {})
       }
     });
@@ -364,7 +365,7 @@ function chooseSportySelections(fixtures, target) {
       // Use every active market SportyBet actually returned, including markets
       // not present in our known-ID list. Availability is fixture-specific.
       for (const outcome of market.outcomes) {
-        if (!outcome.active || !outcome.id || !Number.isFinite(outcome.odds) ||
+        if (market.status !== 0 || !outcome.active || !outcome.id || !Number.isFinite(outcome.odds) ||
             outcome.odds < 1.15 || outcome.odds > 3.50) continue;
         const name = outcome.name.toLowerCase();
         if (!name) continue;
@@ -467,7 +468,7 @@ async function buildAutomaticTicket(chatId, target) {
     for (const selection of best.chosen) {
       const event = fixtures.find((item) => item.eventId === selection.eventId);
       const market = event?.markets.find((item) =>
-        item.id === selection.marketId && item.specifier === selection.specifier);
+        item.id === selection.marketId && item.specifier === selection.specifier && item.status === 0);
       const outcome = market?.outcomes.find((item) => item.id === selection.outcomeId);
       if (!event || event.start <= Date.now() || event.status !== "Not start" ||
           !outcome?.active || !Number.isFinite(outcome.odds)) {
