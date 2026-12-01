@@ -407,6 +407,7 @@ async function buildAutomaticTicket(chatId, target) {
   try {
     const params = new URLSearchParams({
       sportId: "sr:sport:1",
+      marketId: SPORTY_MARKET_IDS.join(","),
       pageSize: "100",
       pageNum: "1",
       todayGames: "false",
