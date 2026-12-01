@@ -318,11 +318,24 @@ async function sportyRequest(path, options = {}) {
       const detail = body?.innerMsg || body?.message || body?.msg || body?.bizMsg || body?.error?.message || "";
       const bizCode = body?.bizCode == null ? "" : String(body.bizCode);
       // Log only the upstream status and short diagnostic fields, never request headers or secrets.
+      let safeRequestSelections = [];
+      try {
+        const requestBody = options.body ? JSON.parse(options.body) : null;
+        if (Array.isArray(requestBody?.selections)) {
+          safeRequestSelections = requestBody.selections.map((item) => ({
+            eventId: item.eventId,
+            marketId: item.marketId,
+            specifier: item.specifier,
+            outcomeId: item.outcomeId
+          }));
+        }
+      } catch {}
       console.error("SportyBet rejected request:", {
         status: response.status,
         bizCode,
         message: String(detail).slice(0, 180),
-        responseKeys: body && typeof body === "object" ? Object.keys(body).slice(0, 20) : []
+        responseKeys: body && typeof body === "object" ? Object.keys(body).slice(0, 20) : [],
+        requestSelections: safeRequestSelections
       });
       throw new Error("SportyBet returned HTTP " + response.status +
         (detail ? ": " + String(detail).slice(0, 140) : ""));
