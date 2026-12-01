@@ -194,6 +194,173 @@ Explain that SportyBet market availability varies. Never generate or claim to ge
   }
 }
 
+
+function normalizeTeamName(value) {
+  return String(value || "").toLowerCase().replace(/\b(fc|afc|cf|sc|club|football club)\b/g, "").replace(/[^a-z0-9]/g, "");
+}
+async function footballDataRequest(path) {
+  if (!process.env.FOOTBALL_DATA_TOKEN) throw new Error("Recent-form data is not configured. Add FOOTBALL_DATA_TOKEN in Vercel.");
+  const response = await fetch("https://api.football-data.org/v4" + path, { headers: { "X-Auth-Token": process.env.FOOTBALL_DATA_TOKEN } });
+  if (!response.ok) throw new Error("Recent-form provider returned HTTP " + response.status);
+  return response.json();
+}
+function findFootballDataTeam(directory, name) {
+  const wanted = normalizeTeamName(name);
+  const exact = directory.find((team) => [team.name, team.shortName, team.tla].some((v) => normalizeTeamName(v) === wanted));
+  if (exact) return exact;
+  const matches = directory.filter((team) => [team.name, team.shortName].some((v) => {
+    const n = normalizeTeamName(v);
+    return n.length >= 5 && wanted.length >= 5 && (n.includes(wanted) || wanted.includes(n));
+  }));
+  return matches.length === 1 ? matches[0] : null;
+}
+function summarizeRecentMatches(matches, teamId) {
+  const recent = (matches || []).filter((m) => m.status === "FINISHED" && m.score?.fullTime?.home != null && m.score?.fullTime?.away != null)
+    .sort((a, b) => new Date(b.utcDate) - new Date(a.utcDate)).slice(0, 5);
+  if (recent.length < 3) return null;
+  const games = recent.map((m) => {
+    const home = Number(m.homeTeam?.id) === Number(teamId);
+    const scored = Number(home ? m.score.fullTime.home : m.score.fullTime.away);
+    const conceded = Number(home ? m.score.fullTime.away : m.score.fullTime.home);
+    return { scored, conceded, result: scored > conceded ? "W" : scored === conceded ? "D" : "L" };
+  });
+  return {
+    played: games.length, form: games.map((g) => g.result).join(""),
+    points: games.reduce((n, g) => n + (g.result === "W" ? 3 : g.result === "D" ? 1 : 0), 0),
+    scored: games.reduce((n, g) => n + g.scored, 0),
+    conceded: games.reduce((n, g) => n + g.conceded, 0),
+    scoredIn: games.filter((g) => g.scored > 0).length,
+    underFour: games.filter((g) => g.scored + g.conceded < 4).length
+  };
+}
+function assessSafeMarket(fixture, home, away) {
+  const picks = [];
+  const totalAverage = (home.scored + home.conceded + away.scored + away.conceded) / (home.played + away.played);
+  for (const market of fixture.markets) {
+    if (market.status !== 0) continue;
+    for (const outcome of market.outcomes) {
+      if (!outcome.active || !Number.isFinite(outcome.odds) || outcome.odds < 1.18 || outcome.odds > 1.85) continue;
+      const label = (market.name + " " + outcome.name).toLowerCase();
+      let support = 0, reason = "";
+      if (/both teams|btts|gg\/ng/.test(label)) {
+        if (/\byes\b|\bgg\b/.test(outcome.name.toLowerCase()) && home.scoredIn >= 4 && away.scoredIn >= 4) {
+          support = 3; reason = "Both teams scored in at least 4 of their last 5 recorded matches.";
+        } else if (/\bno\b|\bng\b/.test(outcome.name.toLowerCase()) && (home.scoredIn <= 2 || away.scoredIn <= 2)) {
+          support = 3; reason = "At least one team scored in no more than 2 of its last 5 recorded matches.";
+        }
+      } else if (/over\/under|total goals/.test(label)) {
+        if (/over\s*1[.,]5/.test(label) && totalAverage >= 2.4) {
+          support = 2.5; reason = "Recent matches average at least 2.4 total goals across these teams.";
+        } else if (/under\s*3[.,]5/.test(label) && home.underFour >= 4 && away.underFour >= 4) {
+          support = 2.5; reason = "At least 4 of each team's last 5 recorded matches finished below 4 total goals.";
+        }
+      } else if (/double chance/.test(market.name.toLowerCase())) {
+        const pick = outcome.name.toLowerCase().replace(/\s/g, "");
+        if ((pick.includes("1x") || /home\/draw/.test(pick)) && home.points >= away.points + 3) {
+          support = 2; reason = "The home side has at least 3 more points across the last 5 recorded matches.";
+        } else if ((pick.includes("x2") || /draw\/away/.test(pick)) && away.points >= home.points + 3) {
+          support = 2; reason = "The away side has at least 3 more points across the last 5 recorded matches.";
+        }
+      }
+      if (support) picks.push({
+        eventId: fixture.eventId, marketId: market.id, specifier: market.specifier, outcomeId: outcome.id,
+        odds: outcome.odds, event: fixture.home + " vs " + fixture.away, market: market.name,
+        outcome: outcome.name, reason, support, homeForm: home, awayForm: away
+      });
+    }
+  }
+  return picks.sort((a, b) => (b.support + 1 / b.odds) - (a.support + 1 / a.odds))[0] || null;
+}
+async function buildSafeBetTicket(chatId, target, options = {}) {
+  const todayOnly = options.todayOnly === true;
+  await sendMessage(chatId, "🛡️ SafeBet is checking SportyBet markets and each team's last 5 recorded matches" +
+    (todayOnly ? " for today only" : " across upcoming fixtures") + "…");
+  try {
+    const params = new URLSearchParams({
+      sportId: "sr:sport:1", marketId: SPORTY_MARKET_IDS.join(","), pageSize: "100", pageNum: "1",
+      todayGames: todayOnly ? "true" : "false", timeline: todayOnly ? "24" : "168", _t: String(Date.now())
+    });
+    let fixtures = flattenSportyFixtures(await sportyRequest("/factsCenter/pcUpcomingEvents?" + params.toString()));
+    const now = Date.now();
+    fixtures = fixtures.filter((f) => f.start > now + 120000 && f.status === "Not start");
+    if (todayOnly) {
+      const today = lagosDate();
+      fixtures = fixtures.filter((f) => f.start && new Intl.DateTimeFormat("en-CA", {
+        timeZone: "Africa/Lagos", year: "numeric", month: "2-digit", day: "2-digit"
+      }).format(new Date(f.start)) === today);
+    }
+    const shortlist = fixtures.filter((f) => f.markets.some((m) => m.status === 0 &&
+      m.outcomes.some((o) => o.active && Number.isFinite(o.odds) && o.odds >= 1.18 && o.odds <= 1.85)))
+      .sort((a, b) => a.start - b.start).slice(0, 5);
+    if (shortlist.length < 2) return sendMessage(chatId, "I couldn't find at least two suitable upcoming matches. No SafeBet accumulator was created.");
+    const directoryData = await footballDataRequest("/teams?limit=500");
+    const directory = directoryData.teams || [];
+    const cache = new Map();
+    const getForm = async (name) => {
+      const team = findFootballDataTeam(directory, name);
+      if (!team) return null;
+      if (!cache.has(team.id)) {
+        const data = await footballDataRequest("/teams/" + team.id + "/matches?status=FINISHED&limit=5");
+        cache.set(team.id, summarizeRecentMatches(data.matches, team.id));
+      }
+      return cache.get(team.id);
+    };
+    const assessed = [];
+    for (const fixture of shortlist) {
+      const home = await getForm(fixture.home);
+      const away = await getForm(fixture.away);
+      if (!home || !away) continue;
+      const pick = assessSafeMarket(fixture, home, away);
+      if (pick) assessed.push(pick);
+    }
+    assessed.sort((a, b) => (b.support + 1 / b.odds) - (a.support + 1 / a.odds));
+    const chosen = [];
+    let combined = 1;
+    for (const pick of assessed) {
+      if (chosen.length >= 5 || chosen.some((p) => p.eventId === pick.eventId)) continue;
+      if (combined * pick.odds > target * 1.15 && chosen.length >= 2) continue;
+      chosen.push(pick); combined *= pick.odds;
+      if (combined >= target) break;
+    }
+    if (chosen.length < 2) return sendMessage(chatId, "I couldn't verify enough form-supported selections from the available data. No SafeBet accumulator was created. Try later or use /analyze for an individual match.");
+    const lines = chosen.map((p, i) => (i + 1) + ". " + p.event + "\n   " + p.market + ": " + p.outcome +
+      " @ " + p.odds.toFixed(2) + "\n   Last 5: " + p.homeForm.form + " (home) / " + p.awayForm.form +
+      " (away)\n   Evidence: " + p.reason).join("\n\n");
+    const evidence = chosen.map((p) => ({
+      match: p.event, market: p.market, selection: p.outcome, odds: p.odds,
+      homeRecentForm: p.homeForm, awayRecentForm: p.awayForm, evidence: p.reason
+    }));
+    let aiReview = "AI review unavailable; the displayed picks passed the recent-form rules.";
+    if (process.env.OPENAI_API_KEY) {
+      try {
+        const response = await fetch("https://api.openai.com/v1/chat/completions", {
+          method: "POST",
+          headers: { "content-type": "application/json", authorization: "Bearer " + process.env.OPENAI_API_KEY },
+          body: JSON.stringify({
+            model: process.env.OPENAI_MODEL || "gpt-4.1-mini", temperature: 0.1, max_tokens: 220,
+            messages: [
+              { role: "system", content: "Review this multi-match accumulator using ONLY supplied recent-form summaries and market evidence. Do not invent injuries, news, head-to-head data, odds, statistics or public sentiment. State the main limitation and flag weak legs. This is risk commentary, never a guarantee." },
+              { role: "user", content: JSON.stringify(evidence) }
+            ]
+          })
+        });
+        const result = await response.json();
+        if (response.ok) aiReview = result.choices?.[0]?.message?.content?.trim() || aiReview;
+      } catch (error) { console.error("SafeBet AI review failed:", error); }
+    }
+    return sendMessage(chatId, "🛡️ SAFEBET MULTI-MATCH REVIEW\n\nTarget: " + target.toFixed(2) +
+      "\nEstimated combined odds from current SportyBet prices: " + (Math.round(combined * 100) / 100).toFixed(2) +
+      "\nMatches: " + chosen.length + "\n\n" + lines + "\n\n🤖 AI REVIEW\n" + aiReview +
+      "\n\n📣 Public picks/sentiment: no verified crowd-picks feed is connected, so I have not guessed what people are backing. SportyBet odds are bookmaker prices, not proof of public consensus." +
+      "\n\n⚠️ Recent-form coverage depends on the data provider and may not cover every league. Odds can change. This is a risk-screened suggestion, not a safe or guaranteed bet. No wager has been placed.");
+  } catch (error) {
+    console.error("SafeBet accumulator error:", error);
+    return sendMessage(chatId, "SafeBet couldn't verify the required recent-form data: " +
+      String(error?.message || "data unavailable").slice(0, 160) +
+      ". No accumulator was created. Check the football-data connection and try again.");
+  }
+}
+
 function formatSlip(input) {
   const selections = input.split(/\n|;/).map((item) => item.trim()).filter(Boolean).slice(0, 20);
   if (!selections.length) {
@@ -214,7 +381,7 @@ async function handleUpdate(update) {
 
   if (command === "/start" || rawText === "🏠 Main Menu") {
     await sendMessage(chatId,
-      "⚽ Welcome to Ziranek Flace Predict.\n\nI help you explore football fixtures, understand betting markets and request careful match breakdowns. No guaranteed wins and no fake booking codes.\n\nType your target odds, for example 10 odds. Add “today” to use only today’s games: 10 odds today.\n\nChoose a command below.",
+      "⚽ Welcome to Ziranek Flace Predict.\n\nI help you review football fixtures, compare betting markets and build form-screened SafeBet accumulators. No guaranteed wins.\n\nType your target odds, for example 10 odds. Add “today” to use only today’s games: 10 odds today.\n\nChoose a command below.",
       {
         reply_markup: {
           keyboard: [
@@ -237,7 +404,14 @@ async function handleUpdate(update) {
     const todayOnly = /\btoday\b/i.test(command === "/odds" ? argument : rawText);
     return buildAutomaticTicket(chatId, target, { todayOnly });
   }
+  if (command === "/safebet" || /^safebet(?:\s|$)/i.test(rawText)) {
+    const safeInput = command === "/safebet" ? argument : rawText.replace(/^safebet/i, "").trim();
+    const target = parseTargetOdds(safeInput) || 3.0;
+    const todayOnly = /\btoday\b/i.test(safeInput);
+    return buildSafeBetTicket(chatId, target, { todayOnly });
+  }
   if (command === "/markets" || rawText === "🎯 Betting Markets") return sendMessage(chatId, MARKET_GUIDE);
+  if (rawText === "🛡️ SafeBet") return buildSafeBetTicket(chatId, 3.0, {});
   if (command === "/today" || rawText === "📅 Today's Fixtures") {
     await sendMessage(chatId, "Checking today's available fixtures…");
     try {
