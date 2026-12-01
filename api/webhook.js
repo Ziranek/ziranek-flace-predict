@@ -127,10 +127,10 @@ Important: this is a broad market reference, not a promise that every market is 
 
 const HELP_TEXT = `🤖 ZIRANEK FLACE PREDICT
 
-Your football research and betslip assistant.
+Your football research and mixed-market betslip assistant.
 
 Commands:
-10 odds — build a SportyBet ticket targeting 10.00 combined odds
+10 odds — build a mixed-market SportyBet ticket targeting 10.00 combined odds
 /odds 10 — same command
 /today — today's available fixtures
 /markets — browse common betting markets
@@ -321,26 +321,36 @@ async function sportyRequest(path, options = {}) {
   }
 }
 
+function marketFamily(marketName, outcomeName) {
+  const label = (String(marketName || "") + " " + String(outcomeName || "")).toLowerCase();
+  if (/corner/.test(label)) return "corners";
+  if (/both teams|\bbtts\b|gg\b|\bng\b/.test(label)) return "btts";
+  if (/card|booking|yellow card|red card/.test(label)) return "cards";
+  if (/over\/under|total goals|team goals|goals total|goal line/.test(label)) return "goals";
+  if (/handicap|asian line|european handicap/.test(label)) return "handicap";
+  if (/half.?time|1st half|first half|2nd half|second half/.test(label)) return "halves";
+  if (/correct score|exact score|scorecast/.test(label)) return "correct-score";
+  if (/shots|scorer|player|penalty|own goal/.test(label)) return "player-special";
+  if (/double chance|draw no bet|1x2|match result|full.?time result|winner/.test(label)) return "result";
+  return "other";
+}
+
 function chooseSportySelections(fixtures, target) {
   const now = Date.now();
   const candidates = [];
   for (const fixture of fixtures) {
     if (!fixture.eventId || !fixture.home || !fixture.away ||
         fixture.start <= now + 2 * 60 * 1000 || fixture.status !== "Not start") continue;
-    const eventCandidates = [];
     for (const market of fixture.markets) {
-      if (!SPORTY_MARKET_IDS.includes(market.id)) continue;
+      // Use every active market SportyBet actually returned, including markets
+      // not present in our known-ID list. Availability is fixture-specific.
       for (const outcome of market.outcomes) {
         if (!outcome.active || !outcome.id || !Number.isFinite(outcome.odds) ||
-            outcome.odds < 1.15 || outcome.odds > 2.30) continue;
+            outcome.odds < 1.15 || outcome.odds > 3.50) continue;
         const name = outcome.name.toLowerCase();
         if (!name) continue;
-        // Prefer common, easy-to-understand markets slightly; do not favour Double Chance.
-        let preference = 5;
-        if (market.id === "18" || market.id === "29") preference = 0;
-        else if (market.id === "166" || market.id === "162" || market.id === "900300" || market.id === "900301") preference = 1;
-        else if (market.id === "1" || market.id === "11" || market.id === "10") preference = 2;
-        eventCandidates.push({
+        const family = marketFamily(market.name, outcome.name);
+        candidates.push({
           eventId: fixture.eventId,
           marketId: market.id,
           specifier: market.specifier,
@@ -351,44 +361,59 @@ function chooseSportySelections(fixtures, target) {
           start: fixture.start,
           market: market.name,
           outcome: outcome.name,
-          preference
+          family,
+          // Avoid very long shots; this is a price/market-quality heuristic,
+          // not a claim of statistical certainty or verified team-form modelling.
+          impliedProbability: 1 / outcome.odds
         });
       }
     }
-    // Keep every valid market quote. The ticket builder will choose at most one
-    // selection per fixture, so it can use corners, goals, GG/NG, handicaps, etc.
-    candidates.push(...eventCandidates);
   }
 
   if (!candidates.length) return null;
   const logTarget = Math.log(target);
   let best = null;
-  const maxLegs = Math.min(20, candidates.length);
-  for (let count = 1; count <= maxLegs; count++) {
+  const maxLegs = Math.min(12, new Set(candidates.map((item) => item.eventId)).size);
+  for (let count = 2; count <= maxLegs; count++) {
     const chosen = [];
     const remaining = [...candidates];
+    const usedEvents = new Set();
+    const familyCounts = new Map();
     let logProduct = 0;
     while (chosen.length < count && remaining.length) {
       const slotsLeft = count - chosen.length;
       const desired = (logTarget - logProduct) / slotsLeft;
       remaining.sort((a, b) => {
-        const scoreA = Math.abs(Math.log(a.odds) - desired) + a.preference * 0.006;
-        const scoreB = Math.abs(Math.log(b.odds) - desired) + b.preference * 0.006;
-        return scoreA - scoreB;
+        const score = (item) => {
+          const priceFit = Math.abs(Math.log(item.odds) - desired);
+          const familyPenalty = (familyCounts.get(item.family) || 0) * 0.32;
+          const duplicateMarketPenalty = chosen.some((pick) => pick.marketId === item.marketId) ? 0.08 : 0;
+          // Favour selections with a stronger implied chance when price fit is similar.
+          const probabilityPenalty = (1 - item.impliedProbability) * 0.10;
+          return priceFit + familyPenalty + duplicateMarketPenalty + probabilityPenalty;
+        };
+        return score(a) - score(b);
       });
-      const next = remaining.shift();
+
+      let chosenIndex = remaining.findIndex((item) => !usedEvents.has(item.eventId));
+      if (chosenIndex < 0) break;
+      const next = remaining.splice(chosenIndex, 1)[0];
       chosen.push(next);
+      usedEvents.add(next.eventId);
+      familyCounts.set(next.family, (familyCounts.get(next.family) || 0) + 1);
       logProduct += Math.log(next.odds);
-      // Never add two selections from the same fixture to an ordinary accumulator.
       for (let i = remaining.length - 1; i >= 0; i--) {
         if (remaining[i].eventId === next.eventId) remaining.splice(i, 1);
       }
     }
     if (chosen.length !== count) continue;
+    const families = new Set(chosen.map((item) => item.family));
     const combined = Math.round(Math.exp(logProduct) * 100) / 100;
     const error = Math.abs(Math.log(combined / target));
-    const score = error + count * 0.001;
-    if (!best || score < best.score) best = { chosen: [...chosen], combined, score, error };
+    // Reward market variety, penalise one-family tickets, and avoid excessive legs.
+    const diversityBonus = Math.min(families.size, 5) * 0.025;
+    const score = error + count * 0.001 - diversityBonus;
+    if (!best || score < best.score) best = { chosen: [...chosen], combined, score, error, families: [...families] };
   }
   return best;
 }
@@ -407,7 +432,6 @@ async function buildAutomaticTicket(chatId, target) {
   try {
     const params = new URLSearchParams({
       sportId: "sr:sport:1",
-      marketId: SPORTY_MARKET_IDS.join(","),
       pageSize: "100",
       pageNum: "1",
       todayGames: "false",
@@ -467,6 +491,8 @@ async function buildAutomaticTicket(chatId, target) {
     const actualCombined = legs.length === best.chosen.length && liveOdds.every((value) => value !== null)
       ? Math.round(liveOdds.reduce((product, value) => product * value, 1) * 100) / 100
       : null;
+    const familyLabel = { corners: "Corners", btts: "GG/NG", cards: "Cards", goals: "Goals", handicap: "Handicap", halves: "Half markets", "correct-score": "Correct score", "player-special": "Player/special", result: "Match result", other: "Other" };
+    const diversityLine = "Market mix: " + [...new Set(best.chosen.map((pick) => familyLabel[pick.family] || "Other"))].join(" • ");
     const lines = best.chosen.map((selection, index) =>
       (index + 1) + ". " + selection.event + "\n   " + selection.market + ": " + selection.outcome + " @ " + selection.odds.toFixed(2)
     ).join("\n\n");
@@ -482,7 +508,7 @@ async function buildAutomaticTicket(chatId, target) {
       : "⚠️ Final combined odds could not be verified from SportyBet response. Open the booking code in SportyBet and check the displayed total before using it.";
     return sendMessage(chatId,
       "🎟️ SPORTYBET BETSLIP PREPARED\n\nTarget odds: " + target.toFixed(2) + "\n" + oddsLine +
-      "\nSelections: " + (legs.length || best.chosen.length) + "\n\n" + lines +
+      "\nSelections: " + (legs.length || best.chosen.length) + "\n" + diversityLine + "\n\n" + lines +
       "\n\nBooking code: " + code + (shareUrl ? "\n\nOpen ticket: " + shareUrl : "") + expiry + mismatch +
       "\n\n⚠️ This is a prepared betslip only. No bet has been placed. Odds can change; review every leg and the final total in SportyBet before deciding whether to stake."
     );
