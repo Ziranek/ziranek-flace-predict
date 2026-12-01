@@ -130,6 +130,8 @@ const HELP_TEXT = `🤖 ZIRANEK FLACE PREDICT
 Your football research and betslip assistant.
 
 Commands:
+10 odds — build a SportyBet ticket targeting 10.00 combined odds
+/odds 10 — same command
 /today — today's available fixtures
 /markets — browse common betting markets
 /analyze Team A vs Team B — request an AI match breakdown
