@@ -143,7 +143,7 @@ Commands:
 /odds 10 today — same today-only option
 /safebet — build a form-screened multi-match accumulator (default target 3.00)
 /safebet 5 today — target about 5.00 using only today’s games
-/today — today's available fixtures
+/today — find today's safest form-supported single match and selection
 /markets — browse common betting markets
 /analyze Team A vs Team B — request a free rule-based match review
 /slip — format selections into a SportyBet-style checklist
@@ -252,6 +252,88 @@ function assessSafeMarket(fixture, home, away) {
   }
   return picks.sort((a, b) => (b.support + 1 / b.odds) - (a.support + 1 / a.odds))[0] || null;
 }
+async function buildSafestTodayPick(chatId) {
+  await sendMessage(chatId, "🛡️ Checking today's SportyBet fixtures for the strongest form-supported single pick. I will skip matches if the evidence cannot be verified…");
+  try {
+    const params = new URLSearchParams({
+      sportId: "sr:sport:1", marketId: SPORTY_MARKET_IDS.join(","), pageSize: "100", pageNum: "1",
+      todayGames: "true", timeline: "24", _t: String(Date.now())
+    });
+    const today = lagosDate();
+    const fixtures = flattenSportyFixtures(await sportyRequest("/factsCenter/pcUpcomingEvents?" + params.toString()))
+      .filter((f) => f.start > Date.now() + 120000 && f.status === "Not start" && f.eventId)
+      .filter((f) => new Intl.DateTimeFormat("en-CA", {
+        timeZone: "Africa/Lagos", year: "numeric", month: "2-digit", day: "2-digit"
+      }).format(new Date(f.start)) === today)
+      .filter((f) => f.markets.some((m) => m.status === 0 &&
+        m.outcomes.some((o) => o.active && Number.isFinite(o.odds) && o.odds >= 1.18 && o.odds <= 1.85)))
+      .sort((a, b) => a.start - b.start)
+      .slice(0, 4);
+
+    if (!fixtures.length) {
+      return sendMessage(chatId, "📅 TODAY'S SAFEST PICK\n\nI couldn't find a suitable upcoming SportyBet fixture with available prices today. I won't invent a selection. Try again later.");
+    }
+
+    const directoryData = await footballDataRequest("/teams?limit=500");
+    const directory = directoryData.teams || [];
+    const cache = new Map();
+    const getForm = async (name) => {
+      const team = findFootballDataTeam(directory, name);
+      if (!team) return null;
+      if (!cache.has(team.id)) {
+        try {
+          const data = await footballDataRequest("/teams/" + team.id + "/matches?status=FINISHED&limit=5");
+          cache.set(team.id, summarizeRecentMatches(data.matches, team.id));
+        } catch (error) {
+          console.warn("Today's safest-pick form unavailable:", {
+            team: team.name,
+            status: String(error?.message || "").match(/HTTP (\\d+)/)?.[1] || "unknown"
+          });
+          cache.set(team.id, null);
+        }
+      }
+      return cache.get(team.id);
+    };
+
+    const ranked = [];
+    let skipped = 0;
+    for (const fixture of fixtures) {
+      const home = await getForm(fixture.home);
+      const away = await getForm(fixture.away);
+      if (!home || !away) { skipped++; continue; }
+      const pick = assessSafeMarket(fixture, home, away);
+      if (pick) ranked.push({ ...pick, start: fixture.start, league: fixture.league });
+    }
+    ranked.sort((a, b) => (b.support + 1 / b.odds) - (a.support + 1 / a.odds));
+    const best = ranked[0];
+    if (!best) {
+      const coverage = skipped
+        ? "The recent-form provider could not verify enough team histories for today's shortlist."
+        : "The available recent-form evidence did not strongly support any of the screened markets.";
+      return sendMessage(chatId, "📅 TODAY'S SAFEST PICK\n\n" + coverage +
+        "\n\nNo pick recommended. This is better than forcing a weak prediction. Try /safebet for a multi-match scan, or check again closer to kick-off.");
+    }
+
+    const time = new Date(best.start).toLocaleTimeString("en-GB", {
+      hour: "2-digit", minute: "2-digit", timeZone: "Africa/Lagos"
+    });
+    const combinedMessage = "🛡️ TODAY'S TOP FORM-SUPPORTED PICK\n\n" +
+      "Match: " + best.event + "\nCompetition: " + (best.league || "Football") +
+      "\nKick-off: " + time + " WAT\n\nRecommended market: " + best.market +
+      "\nSelection: " + best.outcome + "\nCurrent SportyBet odds checked: " + best.odds.toFixed(2) +
+      "\n\nWHY IT RANKED TOP\n• " + best.reason +
+      "\n• Home team's last 5: " + best.homeForm.form + " (" + best.homeForm.points + " points)" +
+      "\n• Away team's last 5: " + best.awayForm.form + " (" + best.awayForm.points + " points)" +
+      "\n\nThis is the strongest pick found in the limited scan, not a verified guarantee or a statistical certainty. Recent-form coverage may be incomplete; injuries and confirmed lineups were not verified, and no public-picks feed is connected. Recheck the market and odds in SportyBet before deciding. No bet has been placed.";
+    return sendMessage(chatId, combinedMessage);
+  } catch (error) {
+    console.error("Today's safest pick error:", error);
+    return sendMessage(chatId, "📅 TODAY'S SAFEST PICK\n\nI couldn't verify today's fixtures and recent-form data: " +
+      String(error?.message || "data unavailable").slice(0, 150) +
+      ". No selection was recommended. Please try again later.");
+  }
+}
+
 async function buildSafeBetTicket(chatId, target, options = {}) {
   const todayOnly = options.todayOnly === true;
   await sendMessage(chatId, "🛡️ SafeBet is checking SportyBet markets and each team's last 5 recorded matches" +
@@ -394,15 +476,7 @@ async function handleUpdate(update) {
   if (command === "/markets" || rawText === "🎯 Betting Markets") return sendMessage(chatId, MARKET_GUIDE);
   if (rawText === "🛡️ SafeBet") return buildSafeBetTicket(chatId, 3.0, {});
   if (command === "/today" || rawText === "📅 Today's Fixtures") {
-    await sendMessage(chatId, "Checking today's available fixtures…");
-    try {
-      const result = await getTodayMatches();
-      if (result.error) return sendMessage(chatId, result.error);
-      return sendMessage(chatId, "📅 TODAY'S FIXTURES (WAT)\n\n" + formatMatches(result.matches));
-    } catch (error) {
-      console.error(error);
-      return sendMessage(chatId, "I couldn't retrieve fixtures right now. Please try again shortly.");
-    }
+    return buildSafestTodayPick(chatId);
   }
   if (command === "/analyze" || rawText === "🧠 Analyse a Match") {
     return analyzeMatch(chatId, argument);
