@@ -302,16 +302,28 @@ async function buildSafeBetTicket(chatId, target, options = {}) {
       const team = findFootballDataTeam(directory, name);
       if (!team) return null;
       if (!cache.has(team.id)) {
-        const data = await footballDataRequest("/teams/" + team.id + "/matches?status=FINISHED&limit=5");
-        cache.set(team.id, summarizeRecentMatches(data.matches, team.id));
+        try {
+          const data = await footballDataRequest("/teams/" + team.id + "/matches?status=FINISHED&limit=5");
+          cache.set(team.id, summarizeRecentMatches(data.matches, team.id));
+        } catch (error) {
+          // The free plan only covers selected competitions/resources. A restricted
+          // team's history must not abort the whole SafeBet scan; skip that fixture.
+          console.warn("SafeBet recent form unavailable for team:", {
+            team: team.name,
+            status: String(error?.message || "").match(/HTTP (\\d+)/)?.[1] || "unknown"
+          });
+          cache.set(team.id, null);
+        }
       }
       return cache.get(team.id);
     };
     const assessed = [];
+    let restrictedFormTeams = 0;
     for (const fixture of shortlist) {
       const home = await getForm(fixture.home);
+      if (!home) { restrictedFormTeams++; continue; }
       const away = await getForm(fixture.away);
-      if (!home || !away) continue;
+      if (!away) { restrictedFormTeams++; continue; }
       const pick = assessSafeMarket(fixture, home, away);
       if (pick) assessed.push(pick);
     }
@@ -324,7 +336,12 @@ async function buildSafeBetTicket(chatId, target, options = {}) {
       chosen.push(pick); combined *= pick.odds;
       if (combined >= target) break;
     }
-    if (chosen.length < 2) return sendMessage(chatId, "I couldn't verify enough form-supported selections from the available data. No SafeBet accumulator was created. Try later or use /analyze for an individual match.");
+    if (chosen.length < 2) {
+      const reason = restrictedFormTeams
+        ? "Some teams are outside your football-data.org plan's accessible coverage."
+        : "There was not enough recent-form evidence for the available fixtures.";
+      return sendMessage(chatId, "I couldn't verify enough form-supported selections. " + reason + " No SafeBet accumulator was created. Try again with fixtures from the covered competitions or use /analyze for an individual match.");
+    }
     const lines = chosen.map((p, i) => (i + 1) + ". " + p.event + "\n   " + p.market + ": " + p.outcome +
       " @ " + p.odds.toFixed(2) + "\n   Last 5: " + p.homeForm.form + " (home) / " + p.awayForm.form +
       " (away)\n   Evidence: " + p.reason).join("\n\n");
