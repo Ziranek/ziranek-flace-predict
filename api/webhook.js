@@ -44,29 +44,37 @@ function lagosDate() {
 }
 
 async function getTodayMatches() {
-  if (!process.env.FOOTBALL_DATA_TOKEN) {
-    return { error: "Fixture data is not configured. The admin must add FOOTBALL_DATA_TOKEN in Vercel." };
-  }
   const date = lagosDate();
-  const url = `https://api.football-data.org/v4/matches?dateFrom=${date}&dateTo=${date}`;
-  const response = await fetch(url, {
-    headers: { "X-Auth-Token": process.env.FOOTBALL_DATA_TOKEN }
+  const params = new URLSearchParams({
+    sportId: "sr:sport:1",
+    marketId: SPORTY_MARKET_IDS.join(","),
+    pageSize: "100",
+    pageNum: "1",
+    todayGames: "true",
+    timeline: "24",
+    _t: String(Date.now())
   });
-  if (!response.ok) throw new Error(`Football data provider returned ${response.status}`);
-  const data = await response.json();
-  return { matches: data.matches || [] };
+  const payload = await sportyRequest("/factsCenter/pcUpcomingEvents?" + params.toString());
+  const matches = flattenSportyFixtures(payload).filter((fixture) => {
+    if (!fixture.start || fixture.status !== "Not start") return false;
+    const fixtureDate = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Africa/Lagos", year: "numeric", month: "2-digit", day: "2-digit"
+    }).format(new Date(fixture.start));
+    return fixtureDate === date;
+  });
+  return { matches };
 }
 
 function formatMatches(matches) {
-  if (!matches.length) return "No fixtures were returned for today. Coverage depends on the connected data provider.";
+  if (!matches.length) return "No upcoming SportyBet football fixtures were found for today (WAT).";
   return matches.slice(0, 20).map((m, i) => {
-    const time = m.utcDate
-      ? new Date(m.utcDate).toLocaleTimeString("en-GB", {
+    const time = m.start
+      ? new Date(m.start).toLocaleTimeString("en-GB", {
           hour: "2-digit", minute: "2-digit", timeZone: "Africa/Lagos"
         })
       : "TBC";
-    return `${i + 1}. ${m.homeTeam?.name || "Home"} vs ${m.awayTeam?.name || "Away"}
-   ${m.competition?.name || "Competition"} • ${time} WAT`;
+    return `${i + 1}. ${m.home || "Home"} vs ${m.away || "Away"}
+   ${m.league || "Football"} • ${time} WAT`;
   }).join("\n\n");
 }
 
