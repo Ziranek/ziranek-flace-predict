@@ -181,8 +181,22 @@ async function apiNinjasRequest(path) {
   const response = await fetch("https://api.api-ninjas.com/v1" + path, {
     headers: { "X-Api-Key": process.env.API_NINJAS_KEY, Accept: "application/json" }
   });
-  if (!response.ok) throw new Error("API Ninjas returned HTTP " + response.status);
+  if (!response.ok) {
+    const detail = (await response.text()).slice(0, 240);
+    throw new Error("API Ninjas returned HTTP " + response.status + (detail ? ": " + detail : ""));
+  }
   return response.json();
+}
+async function resolveNinjaTeamId(name) {
+  const clubs = await apiNinjasRequest("/soccerclubs?team=" + encodeURIComponent(name));
+  if (!Array.isArray(clubs) || !clubs.length) return null;
+  const wanted = normalizeTeamName(name);
+  const exact = clubs.find((club) => normalizeTeamName(club.name) === wanted);
+  const partial = exact || clubs.find((club) => {
+    const candidate = normalizeTeamName(club.name);
+    return candidate && wanted && (candidate.includes(wanted) || wanted.includes(candidate));
+  });
+  return partial?.team_id || null;
 }
 function summarizeNinjaRecentMatches(matches, teamName) {
   const wanted = normalizeTeamName(teamName);
@@ -310,7 +324,12 @@ async function buildSafestTodayPick(chatId) {
       const key = normalizeTeamName(name);
       if (!cache.has(key)) {
         try {
-          const data = await apiNinjasRequest("/soccermatches?team=" + encodeURIComponent(name));
+          const teamId = await resolveNinjaTeamId(name);
+          if (!teamId) {
+            cache.set(key, null);
+            return null;
+          }
+          const data = await apiNinjasRequest("/soccermatches?team=" + encodeURIComponent(teamId));
           cache.set(key, summarizeNinjaRecentMatches(data, name));
         } catch (error) {
           console.warn("Recent form unavailable:", { team: name, error: String(error?.message || "unknown") });
@@ -385,7 +404,12 @@ async function buildSafeBetTicket(chatId, target, options = {}) {
       const key = normalizeTeamName(name);
       if (!cache.has(key)) {
         try {
-          const data = await apiNinjasRequest("/soccermatches?team=" + encodeURIComponent(name));
+          const teamId = await resolveNinjaTeamId(name);
+          if (!teamId) {
+            cache.set(key, null);
+            return null;
+          }
+          const data = await apiNinjasRequest("/soccermatches?team=" + encodeURIComponent(teamId));
           cache.set(key, summarizeNinjaRecentMatches(data, name));
         } catch (error) {
           console.warn("Recent form unavailable:", { team: name, error: String(error?.message || "unknown") });
