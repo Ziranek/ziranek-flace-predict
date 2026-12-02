@@ -159,10 +159,10 @@ async function analyzeMatch(chatId, input) {
       "Send the match like this:\n/analyze Arsenal vs Chelsea\n\nYou can also include recent results and the SportyBet odds you can see. This free review will only use information you provide or data the bot can verify."
     );
   }
-  const hasOdds = /(?:odds?|@)\\s*\\d+(?:[.,]\\d+)?/i.test(input);
-  const hasForm = /(?:last\\s*5|form|won|lost|drawn|\\bW\\s*[-/]\\s*D\\s*[-/]\\s*L\\b)/i.test(input);
+  const hasOdds = /(?:odds?|@)\s*\d+(?:[.,]\d+)?/i.test(input);
+  const hasForm = /(?:last\s*5|form|won|lost|drawn|\bW\s*[-/]\s*D\s*[-/]\s*L\b)/i.test(input);
   const hasTeamNews = /(?:injur|suspend|line.?up|absen|returning|team news)/i.test(input);
-  const match = input.match(/^\\s*(?:\\/analyze\\s+)?(.+?\\s+vs\\s+.+?)(?:\\s*[;|,]\\s*|$)/i);
+  const match = input.match(/^\s*(?:\/analyze\s+)?(.+?\s+vs\s+.+?)(?:\s*[;|,]\s*|$)/i);
   const requestedMatch = match ? match[1].trim() : input.trim();
   const checks = [
     hasForm ? "Recent form: details supplied; verify dates and competition." : "Recent form: not supplied or verified.",
@@ -170,12 +170,11 @@ async function analyzeMatch(chatId, input) {
     hasTeamNews ? "Team news: details supplied; confirm official lineups and availability." : "Injuries/lineups: not supplied or verified."
   ];
   return sendMessage(chatId,
-    "📊 FREE MATCH REVIEW\\n\\nMatch: " + requestedMatch +
-    "\\n\\nINFORMATION CHECK\\n" + checks.map((item) => "• " + item).join("\\n") +
-    "\\n\\nRESEARCH GUIDANCE\\n• Compare each team's recent home/away results, not just overall form.\\n• Check goals scored and conceded, opponent strength, rest days and confirmed team news.\\n• Compare the market price with the evidence; a shorter price is not proof that a selection is safe.\\n\\nCURRENT VERDICT\\nInsufficient verified match data to recommend a selection or assign a probability. No pick has been invented.\\n\\nThis is a free rule-based checklist, not a live AI prediction. Send recent results and current SportyBet odds if you want the review to assess those details. Never stake money you cannot afford to lose."
+    "📊 FREE MATCH REVIEW\n\nMatch: " + requestedMatch +
+    "\n\nINFORMATION CHECK\n" + checks.map((item) => "• " + item).join("\n") +
+    "\n\nRESEARCH GUIDANCE\n• Compare each team's recent home/away results, not just overall form.\n• Check goals scored and conceded, opponent strength, rest days and confirmed team news.\n• Compare the market price with the evidence; a shorter price is not proof that a selection is safe.\n\nCURRENT VERDICT\nInsufficient verified match data to recommend a selection or assign a probability. No pick has been invented.\n\nThis is a free rule-based checklist, not a live AI prediction. Send recent results and current SportyBet odds if you want the review to assess those details. Never stake money you cannot afford to lose."
   );
 }
-
 
 function normalizeTeamName(value) {
   return String(value || "").toLowerCase().replace(/\b(fc|afc|cf|sc|club|football club)\b/g, "").replace(/[^a-z0-9]/g, "");
