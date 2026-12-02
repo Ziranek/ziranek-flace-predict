@@ -310,7 +310,7 @@ async function buildSafeBetTicket(chatId, target, options = {}) {
           // team's history must not abort the whole SafeBet scan; skip that fixture.
           console.warn("SafeBet recent form unavailable for team:", {
             team: team.name,
-            status: String(error?.message || "").match(/HTTP (\\d+)/)?.[1] || "unknown"
+            status: String(error?.message || "").match(/HTTP (\d+)/)?.[1] || "unknown"
           });
           cache.set(team.id, null);
         }
