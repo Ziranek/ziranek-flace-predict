@@ -176,6 +176,37 @@ async function analyzeMatch(chatId, input) {
   );
 }
 
+async function apiNinjasRequest(path) {
+  if (!process.env.API_NINJAS_KEY) throw new Error("API Ninjas is not configured. Add API_NINJAS_KEY in Vercel.");
+  const response = await fetch("https://api.api-ninjas.com/v1" + path, {
+    headers: { "X-Api-Key": process.env.API_NINJAS_KEY, Accept: "application/json" }
+  });
+  if (!response.ok) throw new Error("API Ninjas returned HTTP " + response.status);
+  return response.json();
+}
+function summarizeNinjaRecentMatches(matches, teamName) {
+  const wanted = normalizeTeamName(teamName);
+  const recent = (Array.isArray(matches) ? matches : [])
+    .filter((m) => m.status === "final" && Number.isFinite(Number(m.home_score)) && Number.isFinite(Number(m.away_score)))
+    .filter((m) => normalizeTeamName(m.home_team?.name) === wanted || normalizeTeamName(m.away_team?.name) === wanted)
+    .sort((a, b) => new Date(b.start_time || b.date) - new Date(a.start_time || a.date))
+    .slice(0, 5);
+  if (recent.length < 3) return null;
+  const games = recent.map((m) => {
+    const home = normalizeTeamName(m.home_team?.name) === wanted;
+    const scored = Number(home ? m.home_score : m.away_score);
+    const conceded = Number(home ? m.away_score : m.home_score);
+    return { scored, conceded, result: scored > conceded ? "W" : scored === conceded ? "D" : "L" };
+  });
+  return {
+    played: games.length, form: games.map((g) => g.result).join(""),
+    points: games.reduce((n, g) => n + (g.result === "W" ? 3 : g.result === "D" ? 1 : 0), 0),
+    scored: games.reduce((n, g) => n + g.scored, 0),
+    conceded: games.reduce((n, g) => n + g.conceded, 0),
+    scoredIn: games.filter((g) => g.scored > 0).length,
+    underFour: games.filter((g) => g.scored + g.conceded < 4).length
+  };
+}
 function normalizeTeamName(value) {
   return String(value || "").toLowerCase().replace(/\b(fc|afc|cf|sc|club|football club)\b/g, "").replace(/[^a-z0-9]/g, "");
 }
@@ -274,27 +305,20 @@ async function buildSafestTodayPick(chatId) {
       return sendMessage(chatId, "📅 TODAY'S SAFEST PICK\n\nI couldn't find a suitable upcoming SportyBet fixture with available prices today. I won't invent a selection. Try again later.");
     }
 
-    const directoryData = await footballDataRequest("/teams?limit=500");
-    const directory = directoryData.teams || [];
     const cache = new Map();
     const getForm = async (name) => {
-      const team = findFootballDataTeam(directory, name);
-      if (!team) return null;
-      if (!cache.has(team.id)) {
+      const key = normalizeTeamName(name);
+      if (!cache.has(key)) {
         try {
-          const data = await footballDataRequest("/teams/" + team.id + "/matches?status=FINISHED&limit=5");
-          cache.set(team.id, summarizeRecentMatches(data.matches, team.id));
+          const data = await apiNinjasRequest("/soccermatches?team=" + encodeURIComponent(name));
+          cache.set(key, summarizeNinjaRecentMatches(data, name));
         } catch (error) {
-          console.warn("Today's safest-pick form unavailable:", {
-            team: team.name,
-            status: String(error?.message || "").match(/HTTP (\\d+)/)?.[1] || "unknown"
-          });
-          cache.set(team.id, null);
+          console.warn("Recent form unavailable:", { team: name, error: String(error?.message || "unknown") });
+          cache.set(key, null);
         }
       }
-      return cache.get(team.id);
+      return cache.get(key);
     };
-
     const ranked = [];
     let skipped = 0;
     for (const fixture of fixtures) {
@@ -356,27 +380,19 @@ async function buildSafeBetTicket(chatId, target, options = {}) {
       m.outcomes.some((o) => o.active && Number.isFinite(o.odds) && o.odds >= 1.18 && o.odds <= 1.85)))
       .sort((a, b) => a.start - b.start).slice(0, 4);
     if (shortlist.length < 2) return sendMessage(chatId, "I couldn't find at least two suitable upcoming matches. No SafeBet accumulator was created.");
-    const directoryData = await footballDataRequest("/teams?limit=500");
-    const directory = directoryData.teams || [];
     const cache = new Map();
     const getForm = async (name) => {
-      const team = findFootballDataTeam(directory, name);
-      if (!team) return null;
-      if (!cache.has(team.id)) {
+      const key = normalizeTeamName(name);
+      if (!cache.has(key)) {
         try {
-          const data = await footballDataRequest("/teams/" + team.id + "/matches?status=FINISHED&limit=5");
-          cache.set(team.id, summarizeRecentMatches(data.matches, team.id));
+          const data = await apiNinjasRequest("/soccermatches?team=" + encodeURIComponent(name));
+          cache.set(key, summarizeNinjaRecentMatches(data, name));
         } catch (error) {
-          // The free plan only covers selected competitions/resources. A restricted
-          // team's history must not abort the whole SafeBet scan; skip that fixture.
-          console.warn("SafeBet recent form unavailable for team:", {
-            team: team.name,
-            status: String(error?.message || "").match(/HTTP (\d+)/)?.[1] || "unknown"
-          });
-          cache.set(team.id, null);
+          console.warn("Recent form unavailable:", { team: name, error: String(error?.message || "unknown") });
+          cache.set(key, null);
         }
       }
-      return cache.get(team.id);
+      return cache.get(key);
     };
     const assessed = [];
     let restrictedFormTeams = 0;
