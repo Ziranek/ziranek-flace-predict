@@ -198,27 +198,38 @@ async function resolveNinjaTeamId(name) {
   });
   return partial?.team_id || null;
 }
-function summarizeNinjaRecentMatches(matches, teamName) {
-  const wanted = normalizeTeamName(teamName);
+function summarizeNinjaRecentMatches(matches, teamId) {
+  const id = String(teamId || "");
   const recent = (Array.isArray(matches) ? matches : [])
-    .filter((m) => m.status === "final" && Number.isFinite(Number(m.home_score)) && Number.isFinite(Number(m.away_score)))
-    .filter((m) => normalizeTeamName(m.home_team?.name) === wanted || normalizeTeamName(m.away_team?.name) === wanted)
-    .sort((a, b) => new Date(b.start_time || b.date) - new Date(a.start_time || a.date))
+    .filter((m) => m.status === "final" &&
+      Number.isFinite(Number(m.home_score)) && Number.isFinite(Number(m.away_score)))
+    // Match by the provider's stable team ID, not its display name. SportyBet
+    // and API Ninjas often use different suffixes or spellings for the same club.
+    .filter((m) => String(m.home_team?.team_id || "") === id || String(m.away_team?.team_id || "") === id)
+    .sort((a, b) => new Date(b.start_time || b.date || 0) - new Date(a.start_time || a.date || 0))
     .slice(0, 5);
   if (recent.length < 3) return null;
   const games = recent.map((m) => {
-    const home = normalizeTeamName(m.home_team?.name) === wanted;
+    const home = String(m.home_team?.team_id || "") === id;
     const scored = Number(home ? m.home_score : m.away_score);
     const conceded = Number(home ? m.away_score : m.home_score);
     return { scored, conceded, result: scored > conceded ? "W" : scored === conceded ? "D" : "L" };
   });
+  const totalScored = games.reduce((n, g) => n + g.scored, 0);
+  const totalConceded = games.reduce((n, g) => n + g.conceded, 0);
   return {
-    played: games.length, form: games.map((g) => g.result).join(""),
+    played: games.length,
+    form: games.map((g) => g.result).join(""),
     points: games.reduce((n, g) => n + (g.result === "W" ? 3 : g.result === "D" ? 1 : 0), 0),
-    scored: games.reduce((n, g) => n + g.scored, 0),
-    conceded: games.reduce((n, g) => n + g.conceded, 0),
+    scored: totalScored,
+    conceded: totalConceded,
     scoredIn: games.filter((g) => g.scored > 0).length,
-    underFour: games.filter((g) => g.scored + g.conceded < 4).length
+    concededIn: games.filter((g) => g.conceded > 0).length,
+    cleanSheets: games.filter((g) => g.conceded === 0).length,
+    failedToScore: games.filter((g) => g.scored === 0).length,
+    underFour: games.filter((g) => g.scored + g.conceded < 4).length,
+    averageScored: Number((totalScored / games.length).toFixed(2)),
+    averageConceded: Number((totalConceded / games.length).toFixed(2))
   };
 }
 function normalizeTeamName(value) {
@@ -330,7 +341,7 @@ async function buildSafestTodayPick(chatId) {
             return null;
           }
           const data = await apiNinjasRequest("/soccermatches?team=" + encodeURIComponent(teamId));
-          cache.set(key, summarizeNinjaRecentMatches(data, name));
+          cache.set(key, summarizeNinjaRecentMatches(data, teamId));
         } catch (error) {
           console.warn("Recent form unavailable:", { team: name, error: String(error?.message || "unknown") });
           cache.set(key, null);
@@ -410,7 +421,7 @@ async function buildSafeBetTicket(chatId, target, options = {}) {
             return null;
           }
           const data = await apiNinjasRequest("/soccermatches?team=" + encodeURIComponent(teamId));
-          cache.set(key, summarizeNinjaRecentMatches(data, name));
+          cache.set(key, summarizeNinjaRecentMatches(data, teamId));
         } catch (error) {
           console.warn("Recent form unavailable:", { team: name, error: String(error?.message || "unknown") });
           cache.set(key, null);
