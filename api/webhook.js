@@ -145,63 +145,35 @@ Commands:
 /safebet 5 today — target about 5.00 using only today’s games
 /today — today's available fixtures
 /markets — browse common betting markets
-/analyze Team A vs Team B — request an AI match breakdown
+/analyze Team A vs Team B — request a free rule-based match review
 /slip — format selections into a SportyBet-style checklist
 /help — show this guide
 
-For a better analysis, send /analyze followed by the match and any recent form, injuries or odds you have. Missing information will be identified instead of invented.
+For a better free review, send /analyze followed by the match and any recent form, injuries or SportyBet odds you have. Missing information will be identified instead of invented.
 
 I only prepare shareable betslips; I never place bets or guarantee wins. Booking codes depend on SportyBet availability. Bet responsibly and only stake what you can afford to lose.`;
 
 async function analyzeMatch(chatId, input) {
   if (!input || input.length < 5) {
     return sendMessage(chatId,
-      "Send the match like this:\n/analyze Arsenal vs Chelsea\n\nFor a more useful breakdown, add recent form, injuries and the odds you can see in SportyBet."
+      "Send the match like this:\n/analyze Arsenal vs Chelsea\n\nYou can also include recent results and the SportyBet odds you can see. This free review will only use information you provide or data the bot can verify."
     );
   }
-  if (!process.env.OPENAI_API_KEY) {
-    return sendMessage(chatId,
-      "The AI analysis engine is not connected yet. The admin needs to add OPENAI_API_KEY in Vercel Environment Variables, then redeploy. Never send the API key in Telegram or this chat."
-    );
-  }
-
-  await sendMessage(chatId, "🧠 Analysing the match request. I will separate known information from assumptions…");
-  const systemPrompt = `You are Ziranek Flace Predict, a careful football research assistant for users who may use SportyBet.
-Be analytical, concise, transparent and conservative. Never claim a bet is safe, guaranteed, fixed, or certain.
-The user has supplied only the text below; you do not have verified live access to current fixtures, injuries, lineups, recent results, or SportyBet odds unless they explicitly include them. Never invent those facts, statistics, odds, player availability, or market prices.
-If key information is missing, say so clearly and lower confidence. Do not manufacture numerical probabilities. You may give a qualitative lean only when justified by supplied facts.
-Organise the answer as: Match requested; information available; key factors to verify; possible lower-risk market types to research (not a betting instruction); markets that are too uncertain; confidence (Low/Medium only, with reason); SportyBet checklist.
-Explain that SportyBet market availability varies. Never generate or claim to generate a booking code. Encourage responsible gambling.`;
-
-  try {
-    const response = await fetch("https://api.openai.com/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        authorization: `Bearer ${process.env.OPENAI_API_KEY}`
-      },
-      body: JSON.stringify({
-        model: process.env.OPENAI_MODEL || "gpt-4.1-mini",
-        temperature: 0.2,
-        max_tokens: 750,
-        messages: [
-          { role: "system", content: systemPrompt },
-          { role: "user", content: input }
-        ]
-      })
-    });
-    const result = await response.json();
-    if (!response.ok) {
-      console.error("AI analysis request failed:", result?.error?.message || response.status);
-      return sendMessage(chatId, "The AI service could not complete this analysis. Please try again later.");
-    }
-    const answer = result.choices?.[0]?.message?.content?.trim();
-    if (!answer) return sendMessage(chatId, "I couldn't produce an analysis this time. Please try again.");
-    return sendMessage(chatId, answer.slice(0, 3900));
-  } catch (error) {
-    console.error("AI analysis error:", error);
-    return sendMessage(chatId, "The analysis service is temporarily unavailable. Please try again shortly.");
-  }
+  const hasOdds = /(?:odds?|@)\\s*\\d+(?:[.,]\\d+)?/i.test(input);
+  const hasForm = /(?:last\\s*5|form|won|lost|drawn|\\bW\\s*[-/]\\s*D\\s*[-/]\\s*L\\b)/i.test(input);
+  const hasTeamNews = /(?:injur|suspend|line.?up|absen|returning|team news)/i.test(input);
+  const match = input.match(/^\\s*(?:\\/analyze\\s+)?(.+?\\s+vs\\s+.+?)(?:\\s*[;|,]\\s*|$)/i);
+  const requestedMatch = match ? match[1].trim() : input.trim();
+  const checks = [
+    hasForm ? "Recent form: details supplied; verify dates and competition." : "Recent form: not supplied or verified.",
+    hasOdds ? "Odds: details supplied; recheck the live SportyBet price." : "SportyBet odds: not supplied or verified.",
+    hasTeamNews ? "Team news: details supplied; confirm official lineups and availability." : "Injuries/lineups: not supplied or verified."
+  ];
+  return sendMessage(chatId,
+    "📊 FREE MATCH REVIEW\\n\\nMatch: " + requestedMatch +
+    "\\n\\nINFORMATION CHECK\\n" + checks.map((item) => "• " + item).join("\\n") +
+    "\\n\\nRESEARCH GUIDANCE\\n• Compare each team's recent home/away results, not just overall form.\\n• Check goals scored and conceded, opponent strength, rest days and confirmed team news.\\n• Compare the market price with the evidence; a shorter price is not proof that a selection is safe.\\n\\nCURRENT VERDICT\\nInsufficient verified match data to recommend a selection or assign a probability. No pick has been invented.\\n\\nThis is a free rule-based checklist, not a live AI prediction. Send recent results and current SportyBet odds if you want the review to assess those details. Never stake money you cannot afford to lose."
+  );
 }
 
 
@@ -357,24 +329,7 @@ async function buildSafeBetTicket(chatId, target, options = {}) {
       match: p.event, market: p.market, selection: p.outcome, odds: p.odds,
       homeRecentForm: p.homeForm, awayRecentForm: p.awayForm, evidence: p.reason
     }));
-    let aiReview = "AI review unavailable; the displayed picks passed the recent-form rules.";
-    if (process.env.OPENAI_API_KEY) {
-      try {
-        const response = await fetch("https://api.openai.com/v1/chat/completions", {
-          method: "POST",
-          headers: { "content-type": "application/json", authorization: "Bearer " + process.env.OPENAI_API_KEY },
-          body: JSON.stringify({
-            model: process.env.OPENAI_MODEL || "gpt-4.1-mini", temperature: 0.1, max_tokens: 220,
-            messages: [
-              { role: "system", content: "Review this multi-match accumulator using ONLY supplied recent-form summaries and market evidence. Do not invent injuries, news, head-to-head data, odds, statistics or public sentiment. State the main limitation and flag weak legs. This is risk commentary, never a guarantee." },
-              { role: "user", content: JSON.stringify(evidence) }
-            ]
-          })
-        });
-        const result = await response.json();
-        if (response.ok) aiReview = result.choices?.[0]?.message?.content?.trim() || aiReview;
-      } catch (error) { console.error("SafeBet AI review failed:", error); }
-    }
+    const aiReview = "Free rule-based review: every displayed leg met the code's recent-form screening rules. This is a simple heuristic, not machine-learning analysis. It does not assess injuries, confirmed lineups, head-to-head context or public betting sentiment. Review each leg manually.";
     return sendMessage(chatId, "🛡️ SAFEBET MULTI-MATCH REVIEW\n\nTarget: " + target.toFixed(2) +
       "\nEstimated combined odds from current SportyBet prices: " + (Math.round(combined * 100) / 100).toFixed(2) +
       "\nMatches: " + chosen.length + "\n\n" + lines + "\n\n🤖 AI REVIEW\n" + aiReview +
